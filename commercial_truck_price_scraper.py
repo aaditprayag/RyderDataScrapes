@@ -290,6 +290,67 @@ def unique_non_empty(listings: Iterable[Listing]) -> list[Listing]:
     return result
 
 
+def scrape_ritchiebros_from_next_data(
+    search_html: str, source: str, date_found: str, max_listings: int
+) -> list[Listing]:
+    soup = BeautifulSoup(search_html, "html.parser")
+    next_data = soup.find("script", id="__NEXT_DATA__")
+    if not next_data or not next_data.string:
+        return []
+    try:
+        payload = json.loads(next_data.string)
+    except json.JSONDecodeError:
+        return []
+
+    records = (
+        payload.get("props", {})
+        .get("pageProps", {})
+        .get("data", {})
+        .get("results", {})
+        .get("records", [])
+    )
+    if not isinstance(records, list):
+        return []
+
+    out: list[Listing] = []
+    for record in records[:max_listings]:
+        if not isinstance(record, dict):
+            continue
+        year = str(record.get("manufactureYear", "")).strip()
+        make = str(record.get("manufacturerLocalized", "")).strip()
+        model = str(record.get("modelLocalized", "")).strip()
+        desc = str(record.get("assetDescription", "")).strip()
+        mileage = str(record.get("usageHours", "")).strip()
+        currency = str(record.get("priceCurrency", "USD")).strip() or "USD"
+        start_price = record.get("startPrice")
+        price = ""
+        if isinstance(start_price, (int, float)):
+            price = f"${start_price:,.0f}"
+
+        truck_name = desc or " ".join(part for part in [year, make, model] if part).strip()
+        listing_id = str(record.get("listingId", "")).strip()
+        listing_url = (
+            f"https://www.rbauction.com/asset-detail/{listing_id}"
+            if listing_id
+            else "https://www.rbauction.com/cp/trucks"
+        )
+        out.append(
+            Listing(
+                source=source,
+                listing_url=listing_url,
+                truck_name=truck_name,
+                price=price,
+                date_found=date_found,
+                year=year,
+                make=make,
+                model=model,
+                mileage=mileage,
+                currency=currency,
+            )
+        )
+    return out
+
+
 def scrape_current_snapshot(
     source: str,
     max_listings: int,
@@ -305,6 +366,19 @@ def scrape_current_snapshot(
             html = request_text(search_url, timeout_seconds=timeout_seconds)
         except requests.RequestException as exc:
             print(f"[WARN] Could not fetch search URL {search_url}: {exc}")
+            continue
+
+        if source == "ritchiebros":
+            found.extend(
+                scrape_ritchiebros_from_next_data(
+                    search_html=html,
+                    source=source,
+                    date_found=date_found,
+                    max_listings=max_listings,
+                )
+            )
+            if len(found) >= max_listings:
+                break
             continue
 
         links = extract_listing_links(html, cfg["base_url"])
